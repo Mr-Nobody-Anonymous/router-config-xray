@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [2.2.0] - 2026-12-17
+
+### Added
+- **Consolidated credentials view:** `collect_credentials()` normalizes admin, Wi-Fi, user, service, TR-069 and WAN credentials into one list, with Wi-Fi SSID/password and admin username/password surfaced first in the terminal report.
+- **`--creds-only`:** print only recovered credentials (no banner, scoring or sections) for use in scripts; combines with `--redact`.
+- **Wi-Fi password audit:** `assess_wifi()` flags short, numeric-only and missing pre-shared keys plus WEP usage; explicitly disabled WLANs are skipped. Results appear in the terminal and at `results[].wifi_assessment` in JSON.
+- **`--verify-login` (opt-in active check):** `verify_login()` submits the single recovered admin password (base64 `wd`, as used by the observed `ty_httpd` login form) to `login.cgi` and reports `VALID_CREDENTIAL` / `REJECTED` / `INCONCLUSIVE`. No brute force or spraying; off by default. `--login-path` overrides the endpoint.
+- **`--save-raw DIR`:** persist each raw response and a `.sha256` sidecar; raw bytes are stripped from serialized reports via `strip_raw_bodies()` and listed under `raw_artifacts` in JSON.
+- Credentials are now present in JSON reports as `results[].recovered_credentials` and are masked by `--redact`.
+
+### Fixed
+- WLANs with no `Enable` tag were displayed as `DISABLED`; they now show `ENABLE STATE UNKNOWN`, and `TRUE`/`false` variants are handled correctly.
+- Wi-Fi credential entries are only emitted when an actual key/password was recovered, avoiding noise from disabled placeholder SSIDs.
+
+### Tests
+- 32 unit tests (was 24), including credential consolidation, Wi-Fi heuristics, `--creds-only`, redaction of the credentials view, and raw-body stripping. Built-in `--self-test` extended to 9 checks. CI matrix remains Python 3.8-3.12.
+
 ## [2.1.2] - 2026-11-19
 
 ### Fixed

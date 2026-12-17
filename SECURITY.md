@@ -12,7 +12,9 @@
 
 **Does:** perform **read-only** checks (HTTP GET of common config/backup/export paths, or offline parsing of a local file) to detect unauthenticated exposure and extract observable configuration fields for evidence.
 
-**Does not:** log in, brute-force credentials, modify device state, install persistence/backdoors, flash or alter firmware, or exploit targets beyond reading resources that are already reachable without authentication.
+**Does not (by default):** log in, brute-force credentials, modify device state, install persistence/backdoors, flash or alter firmware, or exploit targets beyond reading resources that are already reachable without authentication.
+
+**Optional active check:** the `--verify-login` flag opts in to a **single** authentication POST using the one credential already recovered from the exposed config, solely to confirm whether that credential is currently valid. It is never enabled implicitly, uses no wordlist, and performs no password guessing or spraying. `--save-raw` writes the exact bytes returned by the device to disk — protect those files like the secrets they contain.
 
 ## Handling findings responsibly
 

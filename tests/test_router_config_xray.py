@@ -89,6 +89,57 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(any("ty_httpd" in h for h in hints))
         self.assertTrue(any("DslCpeConfig" in h for h in hints))
 
+    def test_collect_credentials_admin_and_wifi(self):
+        extracted = xray.analyze_body(SAMPLE_CONFIG)["extracted"]
+        creds = xray.collect_credentials(extracted)
+        self.assertEqual(creds["admin_username"], "admin")
+        self.assertEqual(creds["admin_password"], "AdminSecret123")
+        self.assertEqual(creds["wifi_ssid"], "TestWiFi")
+        self.assertEqual(creds["wifi_password"], "WifiKey123")
+        self.assertIn("admin", creds["by_category"])
+        self.assertIn("wifi", creds["by_category"])
+
+    def test_assess_wifi_weak_keys(self):
+        notes = xray.assess_wifi([
+            {"SSID": "Short", "PreSharedKeys": [{"recovered": "abc"}]},
+            {"SSID": "Numeric", "WlKey": {"recovered": "12345678"}},
+        ])
+        findings = " ".join(n["issue"] for n in notes)
+        self.assertIn("short pre-shared key", findings)
+        self.assertIn("numeric-only", findings)
+
+    def test_assess_wifi_no_key(self):
+        notes = xray.assess_wifi([{"SSID": "Open", "Enable": "1"}])
+        self.assertTrue(any("open network" in n["issue"] for n in notes))
+
+    def test_check_file_populates_credentials(self):
+        with tempfile.NamedTemporaryFile("wb", suffix=".xml", delete=False) as handle:
+            handle.write(SAMPLE_CONFIG)
+            path = handle.name
+        try:
+            result = xray.check_file(path)
+            creds = result["recovered_credentials"]
+            self.assertEqual(creds["admin_password"], "AdminSecret123")
+            self.assertEqual(creds["wifi_password"], "WifiKey123")
+        finally:
+            os.unlink(path)
+
+    def test_redaction_masks_credentials_view(self):
+        report = {"results": [{"recovered_credentials": {
+            "admin_username": "admin", "admin_password": "Secret", "wifi_ssid": "Net",
+            "wifi_password": "Wifi", "items": [{"category": "admin", "label": "x",
+                                                "username": "admin", "password": "Secret"}],
+            "wifi_networks": [{"ssid": "Net", "password": "Wifi"}], "total": 2}}]}
+        masked = xray.apply_redaction(report, True)["results"][0]["recovered_credentials"]
+        self.assertEqual(masked["admin_password"], "[REDACTED]")
+        self.assertEqual(masked["wifi_password"], "[REDACTED]")
+        self.assertEqual(masked["items"][0]["password"], "[REDACTED]")
+
+    def test_strip_raw_bodies(self):
+        report = {"results": [{"paths": [{"analysis": {"_raw_body": b"secret"}}]}]}
+        xray.strip_raw_bodies(report)
+        self.assertNotIn("_raw_body", report["results"][0]["paths"][0]["analysis"])
+
 
 class VerdictTest(unittest.TestCase):
     def test_exposed(self):
@@ -186,6 +237,29 @@ class CliTest(unittest.TestCase):
     def test_findings_exit_code_is_two(self):
         code, _out, _err = self.run_quiet(["--demo", "--quiet", "--no-color"])
         self.assertEqual(code, xray.EXIT_FINDINGS)
+
+    def test_creds_only_prints_admin_and_wifi(self):
+        with tempfile.NamedTemporaryFile("wb", suffix=".xml", delete=False) as handle:
+            handle.write(SAMPLE_CONFIG)
+            path = handle.name
+        try:
+            code, out, _ = self.run_quiet(["--file", path, "--creds-only", "--no-color"])
+            self.assertEqual(code, xray.EXIT_FINDINGS)
+            self.assertIn("admin_password : AdminSecret123", out)
+            self.assertIn("wifi_password  : WifiKey123", out)
+        finally:
+            os.unlink(path)
+
+    def test_creds_only_with_redact(self):
+        with tempfile.NamedTemporaryFile("wb", suffix=".xml", delete=False) as handle:
+            handle.write(SAMPLE_CONFIG)
+            path = handle.name
+        try:
+            _code, out, _ = self.run_quiet(["--file", path, "--creds-only", "--redact", "--no-color"])
+            self.assertIn("admin_password : [REDACTED]", out)
+            self.assertNotIn("AdminSecret123", out)
+        finally:
+            os.unlink(path)
 
     def test_clean_file_exit_code_is_zero(self):
         with tempfile.NamedTemporaryFile("wb", suffix=".xml", delete=False) as handle:
