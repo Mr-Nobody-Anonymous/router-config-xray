@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.svg" alt="router-config-xray / wifi-probe logo" width="300">
+
 ```
 ██╗  ██╗███████╗██████╗ ██╗   ██╗██╗      ██████╗ ██████╗ ███████╗███████╗██╗  ██╗
 ╚██╗██╔╝██╔════╝██╔══██╗██║   ██║██║     ██╔═══██╗██╔══██╗██╔════╝██╔════╝╚██╗██╔╝
@@ -10,6 +12,8 @@
 ```
 
 **X-ray vision for exposed router configs - read-only, evidence-ready, and built for authorized testing.**
+
+**What this is:** a proof-of-concept security auditor for an **unauthenticated configuration-disclosure vulnerability in Tianyi (SCTY) TG2212-class GPON routers** — one unauthenticated `GET /config.xml` can reveal the admin password, Wi-Fi PSK and TR-069 credentials. It also ships `wifi-probe`, a companion app for authorized Wi-Fi testing. Use only on devices you own or are explicitly authorized to assess.
 
 ![read-only](https://img.shields.io/badge/mode-read--only-2ea44f)
 ![login-check](https://img.shields.io/badge/login--check-opt--in-orange)
@@ -135,6 +139,7 @@ make test
 | **Wi-Fi password audit** | Heuristic notes for short keys, numeric-only keys, missing keys/open networks and WEP, with explicitly disabled SSIDs skipped. |
 | **Opt-in login verification** | `--verify-login` submits the *single* recovered admin password to `login.cgi` and reports `VALID_CREDENTIAL` / `REJECTED` / `INCONCLUSIVE`. |
 | **Raw evidence capture** | `--save-raw DIR` writes each raw response and a `.sha256` sidecar; raw bytes are stripped from JSON/HTML/Markdown reports. |
+| **Reuse & strength watch (NEW)** | Cross-correlates recovered secrets; flags password reuse across categories plus short/numeric/default/account-name patterns. |
 | **Multi-vendor parsing** | Auto-detects TR-069/DslCpeConfig, OpenWrt UCI, Huawei, JSON, INI and generic XML/key=value configs; hex/URL/HTML decode hints. |
 | **WiFi companion app** | `wifi-probe` scans, captures, recovers and tests WiFi networks and reuses the config-disclosure check; passive by default. |
 | **Self-checks & tests** | `--self-test` runs internal checks; `make test` runs the full unit suite for both commands. |
@@ -144,7 +149,7 @@ make test
 
 ### 1. One view for the Wi-Fi password *and* the admin password
 
-The scanner still prints every parsed section, but it now also builds a normalized credential list and surfaces the headline values immediately:
+The scanner still prints every parsed section, but it now also builds a normalized credential list and surfaces the headline values immediately. **All example values below are randomly generated fictional data — no real credentials are included in this repository:**
 
 ```text
   CRED  RECOVERED CREDENTIALS
@@ -201,6 +206,23 @@ Read-only discovery can tell you a password was *disclosed*; `--verify-login` te
 ### 4. Raw evidence with hashes
 
 `--save-raw ./evidence` stores each successful response as `<host>__<path>` next to a `.sha256` sidecar, and lists them in the JSON report under `raw_artifacts`. Raw bytes are removed from the serialized reports first, so JSON/HTML/Markdown stay clean while the on-disk artifact preserves exactly what the device returned.
+
+## Reuse & strength watch (NEW in v2.3.1)
+
+One password reused across the admin panel, Wi-Fi, TR-069 and WAN turns a single disclosure into several independent paths back into the network. The new `analyze_credential_watch()` pass runs over every recovered credential and flags:
+
+- **CRITICAL — reuse:** the same password appears in more than one category (e.g. admin + Wi-Fi + WAN). Each finding lists the categories involved.
+- **WEAK — short, numeric-only, common/default** (`admin`, `123456`, `password`, …), or a password that contains its own account name.
+- **NO_WATCH_FLAGS** when nothing notable is found.
+
+It appears as a `WATCH` section in the terminal report, in JSON at `results[].credential_watch`, and as a one-line summary in `wifi-probe --admin-check`. Values are masked by `--redact`. This is heuristic correlation of *exposed* material, not a live password test.
+
+```text
+  WATCH  REUSE / STRENGTH WATCH
+  ..................................
+    [CRITICAL] same password reused across admin, wifi -> SharedPass42
+    [HIGH] Web admin account: short (<8 chars)
+```
 
 ## Multi-vendor config support (v2.3)
 
@@ -298,6 +320,8 @@ The app uses the native tools already on the machine (`iw`, `airodump-ng`, `airm
 .
 ├── router_config_xray.py      # config exposure scanner (presentation -> extraction -> reporting -> CLI)
 ├── wifi_probe.py              # WiFi survey / capture / recovery / WPS / admin-check app
+├── assets/
+│   └── logo.svg               # project logo (router + X-ray beam + WiFi + key)
 ├── tests/
 │   ├── test_router_config_xray.py   # config scanner unit tests
 │   └── test_wifi_probe.py           # WiFi app unit tests

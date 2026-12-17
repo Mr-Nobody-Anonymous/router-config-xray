@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [2.3.1] - 2026-12-17
+
+### Added
+- **Credential reuse & strength watch:** `analyze_credential_watch()` correlates all recovered secrets and flags the same password reused across admin/Wi-Fi/TR-069/WAN, plus short, numeric-only, common/default and account-name-containing values. Shown in terminal (`WATCH` section), JSON (`results[].credential_watch`) and `wifi-probe --admin-check`; masked by `--redact`.
+- **Project logo:** `assets/logo.svg` (router, X-ray beam, WiFi waves and key), embedded in the README and used as the visual identity for both commands.
+
+### Security / hygiene
+- Replaced every example credential with clearly fictional randomized values. No real device passwords, SSIDs, serial numbers or ACS details remain in the repository, generated metadata or documentation examples. Repository history was rewritten to remove earlier occurrences.
+
+### Tests
+- Added reuse, weak-secret, redaction and report-integration tests; both built-in self-tests and the full unit suite pass.
+
 ## [2.3.0] - 2026-12-17
 
 ### Added

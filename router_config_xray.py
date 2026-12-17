@@ -45,7 +45,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 TOOL_NAME = "router-config-xray"
 
 # ---------------------------------------------------------------------------
@@ -927,6 +927,76 @@ def collect_credentials(extracted: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+COMMON_WEAK_SECRETS = {
+    "admin", "password", "123456", "12345678", "123456789", "qwerty", "letmein",
+    "test", "default", "root", "toor", "changeme", "111111", "000000", "abc123",
+    "admin123", "password123", "p@ssw0rd", "welcome", "guest", "1234", "12345",
+}
+
+
+def analyze_credential_watch(creds: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    NEW: cross-credential reuse and password-strength watch.
+
+    A single reused password across admin, Wi-Fi, TR-069 and WAN turns one
+    disclosure into several independent ways back into the network. This pass
+    correlates the recovered secrets and flags reuse, short/numeric/default
+    values and passwords containing their own account name.
+    """
+    items = [item for item in (creds or {}).get("items", []) if item.get("password")]
+    reuse_map: Dict[str, List[str]] = {}
+    for item in items:
+        reuse_map.setdefault(str(item["password"]), []).append(item.get("category") or "other")
+
+    reuse: List[Dict[str, Any]] = []
+    for secret, categories in reuse_map.items():
+        unique = list(dict.fromkeys(categories))
+        if len(unique) > 1:
+            reuse.append({
+                "secret": secret,
+                "categories": unique,
+                "severity": "critical",
+                "issue": "same password reused across " + ", ".join(unique),
+            })
+
+    weak: List[Dict[str, Any]] = []
+    for item in items:
+        secret = str(item["password"])
+        tags: List[str] = []
+        if len(secret) < 8:
+            tags.append("short (<8 chars)")
+        if secret.isdigit():
+            tags.append("numeric-only")
+        if secret.lower() in COMMON_WEAK_SECRETS:
+            tags.append("common/default password")
+        username = str(item.get("username") or "")
+        if username and username.lower() in secret.lower():
+            tags.append("contains account name")
+        if tags:
+            weak.append({
+                "label": item.get("label"), "category": item.get("category"),
+                "issues": tags,
+                "severity": "high" if ("short (<8 chars)" in tags
+                                       or "common/default password" in tags) else "medium",
+            })
+
+    if reuse:
+        verdict = "CRITICAL_REUSE"
+    elif weak:
+        verdict = "WEAK_SECRETS"
+    else:
+        verdict = "NO_WATCH_FLAGS"
+    return {
+        "verdict": verdict,
+        "reuse": reuse,
+        "weak": weak,
+        "summary": (
+            f"{len(reuse)} reuse finding(s), {len(weak)} weak-secret finding(s) "
+            f"across {len(items)} recovered credential(s)"
+        ),
+    }
+
+
 def assess_wifi(wifi: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Heuristic, evidence-only assessment of recovered WLAN configuration."""
     notes: List[Dict[str, Any]] = []
@@ -1018,6 +1088,7 @@ def check_target(base: str, paths: List[str], timeout: float, user_agent: str,
     if merged:
         result["consolidated_extracted"] = merged
         result["recovered_credentials"] = collect_credentials(merged)
+        result["credential_watch"] = analyze_credential_watch(result["recovered_credentials"])
         result["wifi_assessment"] = assess_wifi(merged.get("wifi") or [])
         if any_vuln:
             result["risk_assessment"] = risk_assessment(merged)
@@ -1053,6 +1124,7 @@ def check_file(path: str) -> Dict[str, Any]:
         "access_condition": "Offline file analysis (no network request).",
     }
     result["recovered_credentials"] = collect_credentials(extracted)
+    result["credential_watch"] = analyze_credential_watch(result["recovered_credentials"])
     result["wifi_assessment"] = assess_wifi(extracted.get("wifi") or [])
     if extracted and result["vulnerable_indicators"]:
         result["risk_assessment"] = risk_assessment(extracted)
@@ -1200,6 +1272,12 @@ def apply_redaction(report: Dict[str, Any], redact: bool) -> Dict[str, Any]:
                 for net in creds.get("wifi_networks", [])
             ]
             result["recovered_credentials"] = masked
+        if "credential_watch" in result:
+            watch = copy.deepcopy(result["credential_watch"])
+            for finding in watch.get("reuse", []):
+                if finding.get("secret"):
+                    finding["secret"] = "[REDACTED]"
+            result["credential_watch"] = watch
     return out
 
 
@@ -1292,6 +1370,18 @@ def pretty_print(report: Dict[str, Any], color: bool = True, quiet: bool = False
             kv("wifi SSID", creds.get("wifi_ssid") or "-", color)
             kv("wifi password", c(str(creds.get("wifi_password") or "-"), "yellow", color, bold=True), color)
             kv("total recovered", f"{creds['total']} " + str(creds.get("by_category") or {}), color)
+
+        watch = result.get("credential_watch") or {}
+        if watch.get("reuse") or watch.get("weak"):
+            watch_color = "bright_red" if watch.get("reuse") else "yellow"
+            section("REUSE / STRENGTH WATCH", "WATCH", watch_color, color)
+            for finding in watch.get("reuse", []):
+                print(f"    [{c('CRITICAL', 'bright_red', color, bold=True)}] "
+                      f"{finding['issue']} -> {finding['secret']}")
+            for finding in watch.get("weak", []):
+                sev = str(finding.get("severity", "medium")).upper()
+                print(f"    [{c(sev, 'yellow', color)}] {finding.get('label')}: "
+                      f"{', '.join(finding.get('issues', []))}")
 
         if extracted.get("device_info"):
             section("DEVICE FINGERPRINT", "CRT", "magenta", color)
@@ -1629,6 +1719,12 @@ def self_test() -> int:
         "numeric" in n["issue"]
         for n in assess_wifi([{"SSID": "Net", "WlKey": {"recovered": "12345678"}}])
     )))
+    watch = analyze_credential_watch({"items": [
+        {"category": "admin", "label": "admin", "username": "admin", "password": "SamePass123"},
+        {"category": "wifi", "label": "wifi", "username": "Net", "password": "SamePass123"},
+    ]})
+    checks.append(("credential reuse watch", watch["verdict"] == "CRITICAL_REUSE"
+                   and len(watch["reuse"]) == 1))
     for name, passed in checks:
         print(f"  [{'PASS' if passed else 'FAIL'}] {name}")
     failed = [name for name, passed in checks if not passed]

@@ -44,7 +44,7 @@ import tempfile
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 TOOL_NAME = "wifi-probe"
 
 EXIT_CLEAN = 0
@@ -895,6 +895,10 @@ def _mode_crack(args: argparse.Namespace, enable: bool) -> int:
 def _mode_wps(args: argparse.Namespace, enable: bool) -> int:
     if not args.interface:
         raise CliError("--wps requires --interface IFACE")
+    # Validate arguments before tool availability so the error is deterministic
+    # on hosts that do not have wash/aircrack-ng installed (e.g. CI runners).
+    if args.active and not is_bssid(args.bssid or ""):
+        raise CliError("--wps --active requires a valid --bssid")
     require_tools([TOOL_WASH])
     result = run_command([TOOL_WASH, "-i", args.interface], timeout=WPS_SCAN_SECONDS)
     if result.get("error") and not str(result["error"]).startswith("timed out"):
@@ -967,11 +971,17 @@ def _mode_admin_check(args: argparse.Namespace, enable: bool) -> int:
         print(c("  no credentials disclosed by the checked endpoints", "green", enable))
     if login:
         print("  login_verification : %s" % login.get("verdict", "NOT_TESTED"))
+    watch = result.get("credential_watch") or {}
+    if watch.get("reuse") or watch.get("weak"):
+        print("  credential_watch   : reuse=%d weak=%d (%s)" %
+              (len(watch.get("reuse", [])), len(watch.get("weak", [])),
+               watch.get("verdict", "WATCH")))
 
     report = build_report(
         "admin-check", target=base, vulnerable=bool(result.get("vulnerable_indicators")),
         summary=result.get("summary", ""), recovered_credentials=creds,
         login_verification=login,
+        credential_watch=watch,
         endpoints=[{"url": entry.get("url"), "status": entry.get("status"),
                     "verdict": entry.get("verdict")}
                    for entry in result.get("paths", [])],

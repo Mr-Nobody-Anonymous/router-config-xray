@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="router-config-xray and wifi-probe logo">
+  <title>router-config-xray / wifi-probe</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="0.55" stop-color="#111a35"/>
+      <stop offset="1" stop-color="#1b0f2e"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.15"/>
+      <stop offset="0.5" stop-color="#67e8f9" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#a78bfa" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="stroke" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="496" height="496" rx="108" fill="url(#bg)" stroke="#22d3ee" stroke-opacity="0.35" stroke-width="3"/>
+
+  <!-- X-ray beam sweeping through the device -->
+  <path d="M56 262 H456" stroke="url(#beam)" stroke-width="26" filter="url(#glow)" opacity="0.55"/>
+  <path d="M56 262 H456" stroke="#e0f2fe" stroke-opacity="0.85" stroke-width="2" stroke-dasharray="10 8"/>
+
+  <!-- Router / CPE body -->
+  <g stroke="url(#stroke)" stroke-width="7" fill="#0d1730" stroke-linejoin="round">
+    <rect x="96" y="208" width="320" height="108" rx="22"/>
+    <path d="M96 256 H416" stroke-opacity="0.35" stroke-width="3"/>
+  </g>
+  <!-- antennas -->
+  <g stroke="url(#stroke)" stroke-width="8" stroke-linecap="round">
+    <path d="M150 208 L118 138"/>
+    <path d="M362 208 L394 138"/>
+  </g>
+  <g fill="#67e8f9" filter="url(#glow)">
+    <circle cx="118" cy="134" r="9"/>
+    <circle cx="394" cy="134" r="9"/>
+  </g>
+  <!-- status LEDs -->
+  <g fill="#22d3ee">
+    <rect x="126" y="278" width="26" height="10" rx="5"/>
+    <rect x="164" y="278" width="26" height="10" rx="5" opacity="0.7"/>
+    <rect x="202" y="278" width="26" height="10" rx="5" opacity="0.4"/>
+  </g>
+
+  <!-- WiFi waves -->
+  <g fill="none" stroke="#a78bfa" stroke-width="9" stroke-linecap="round" filter="url(#glow)">
+    <path d="M206 150 A78 78 0 0 1 306 150"/>
+    <path d="M230 174 A48 48 0 0 1 282 174"/>
+  </g>
+  <circle cx="256" cy="194" r="9" fill="#c4b5fd"/>
+
+  <!-- Key = recovered credentials -->
+  <g transform="translate(324 118) rotate(35)" stroke="#fde68a" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <circle cx="0" cy="0" r="18"/>
+    <path d="M0 18 V62 M0 46 H22 M0 58 H16"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="256" y="384" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="58" font-weight="700" fill="#e0f2fe">RCX</text>
+  <text x="256" y="424" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#94a3b8">router-config-xray  /  wifi-probe</text>
+  <text x="256" y="454" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" fill="#64748b">authorized testing only</text>
+</svg>

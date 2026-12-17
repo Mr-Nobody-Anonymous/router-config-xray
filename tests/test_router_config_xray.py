@@ -140,6 +140,49 @@ class AnalysisTest(unittest.TestCase):
         xray.strip_raw_bodies(report)
         self.assertNotIn("_raw_body", report["results"][0]["paths"][0]["analysis"])
 
+    def test_credential_watch_reuse(self):
+        watch = xray.analyze_credential_watch({"items": [
+            {"category": "admin", "label": "admin", "username": "admin", "password": "SharedPass42"},
+            {"category": "wifi", "label": "wifi", "username": "Net", "password": "SharedPass42"},
+            {"category": "wan", "label": "wan", "username": "u", "password": "SharedPass42"},
+        ]})
+        self.assertEqual(watch["verdict"], "CRITICAL_REUSE")
+        self.assertEqual(len(watch["reuse"]), 1)
+        self.assertIn("admin", watch["reuse"][0]["categories"])
+        self.assertIn("wan", watch["reuse"][0]["categories"])
+
+    def test_credential_watch_weak_and_strong(self):
+        weak = xray.analyze_credential_watch({"items": [
+            {"category": "admin", "label": "admin", "username": "admin", "password": "1234"},
+            {"category": "wifi", "label": "wifi", "username": "admin", "password": "adminwifi"},
+        ]})
+        self.assertEqual(weak["verdict"], "WEAK_SECRETS")
+        self.assertGreaterEqual(len(weak["weak"]), 2)
+        strong = xray.analyze_credential_watch({"items": [
+            {"category": "admin", "label": "admin", "username": "root", "password": "Xr7Qv2Lm9!Kd"},
+            {"category": "wifi", "label": "wifi", "username": "Net", "password": "Kp4Tn8Ws3!Qa"},
+        ]})
+        self.assertEqual(strong["verdict"], "NO_WATCH_FLAGS")
+
+    def test_redaction_masks_credential_watch(self):
+        report = {"results": [{"credential_watch": {
+            "verdict": "CRITICAL_REUSE", "reuse": [{"secret": "SuperSecret", "categories": ["admin", "wifi"]}],
+            "weak": [], "summary": "1 reuse"}}]}
+        masked = xray.apply_redaction(report, True)["results"][0]["credential_watch"]
+        self.assertEqual(masked["reuse"][0]["secret"], "[REDACTED]")
+
+    def test_check_file_has_credential_watch(self):
+        with tempfile.NamedTemporaryFile("wb", suffix=".xml", delete=False) as handle:
+            handle.write(SAMPLE_CONFIG)
+            path = handle.name
+        try:
+            result = xray.check_file(path)
+            self.assertIn("credential_watch", result)
+            self.assertIn(result["credential_watch"]["verdict"],
+                          ("CRITICAL_REUSE", "WEAK_SECRETS", "NO_WATCH_FLAGS"))
+        finally:
+            os.unlink(path)
+
 
 OPENWRT_CONFIG = b"""package network
 config interface 'lan'
