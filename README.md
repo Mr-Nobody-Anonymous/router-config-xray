@@ -13,6 +13,8 @@
 
 ![read-only](https://img.shields.io/badge/mode-read--only-2ea44f)
 ![login-check](https://img.shields.io/badge/login--check-opt--in-orange)
+![wifi](https://img.shields.io/badge/wifi-app-WPA%2FWPA2%20%7C%20WEP%20%7C%20WPS-e57011)
+![vendors](https://img.shields.io/badge/configs-TR--069%20%7C%20OpenWrt%20%7C%20JSON%20%7C%20INI%20%7C%20XML-1f6feb)
 ![python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![deps](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![reports](https://img.shields.io/badge/reports-terminal%20%7C%20JSON%20%7C%20HTML%20%7C%20Markdown-6f42c1)
@@ -29,7 +31,9 @@
 
 Some routers/CPEs serve their **entire configuration file** over plain HTTP with **no login**. One reachable file can expose admin passwords, Wi-Fi keys, remote-management (TR-069/ACS) credentials, WAN/PPPoE details, and device identifiers. `router-config-xray` checks for those endpoints with **read-only GET requests** (or parses a local dump), shows exactly what leaks in a flashy terminal UI, and writes evidence reports.
 
-Version 2.2 adds a **single consolidated credentials view** that puts the two things people usually need first — the **Wi-Fi network password** and the **router admin password** — at the top of the output, plus `--creds-only` for scripting, a **Wi-Fi password-strength audit** (short / numeric-only / open / WEP), an **opt-in single admin login check** (`--verify-login`) to see whether a recovered password is actually valid, and **raw evidence capture with SHA-256 sidecars** (`--save-raw`).
+Version 2.3 adds a **single consolidated credentials view** that puts the two things people usually need first — the **Wi-Fi network password** and the **router admin password** — at the top of the output, plus `--creds-only` for scripting, a **Wi-Fi password-strength audit** (short / numeric-only / open / WEP), an **opt-in single admin login check** (`--verify-login`) to see whether a recovered password is actually valid, **raw evidence capture with SHA-256 sidecars** (`--save-raw`), and **multi-vendor config parsing** (TR-069/DslCpeConfig, OpenWrt UCI, Huawei, JSON, INI and generic key=value/XML).
+
+The same install also ships **`wifi-probe`**, a companion app that scans, captures and tests Wi-Fi networks (WPA/WPA2, WEP, WPS, WPA3 reporting) and can run the admin-config check against a gateway — see [the WiFi app section](#wifi-testing-app-wifi-probe).
 
 **Default mode is still strictly read-only: no login, no brute force, no state changes, no firmware flashing.** The active login check exists only behind the explicit `--verify-login` flag and submits exactly one recovered credential — it never sprays or guesses.
 
@@ -64,6 +68,7 @@ Optional: install a `router-config-xray` command in a local virtualenv (works on
 ```bash
 make install                         # creates .venv/ — no dependencies downloaded
 .venv/bin/router-config-xray --demo
+.venv/bin/wifi-probe --demo          # WiFi companion app (offline demo)
 ```
 
 If `--demo` shows the banner and a verdict, your install is good.
@@ -130,7 +135,9 @@ make test
 | **Wi-Fi password audit** | Heuristic notes for short keys, numeric-only keys, missing keys/open networks and WEP, with explicitly disabled SSIDs skipped. |
 | **Opt-in login verification** | `--verify-login` submits the *single* recovered admin password to `login.cgi` and reports `VALID_CREDENTIAL` / `REJECTED` / `INCONCLUSIVE`. |
 | **Raw evidence capture** | `--save-raw DIR` writes each raw response and a `.sha256` sidecar; raw bytes are stripped from JSON/HTML/Markdown reports. |
-| **Self-checks & tests** | `--self-test` runs internal checks; `make test` runs the 32-test unit suite. |
+| **Multi-vendor parsing** | Auto-detects TR-069/DslCpeConfig, OpenWrt UCI, Huawei, JSON, INI and generic XML/key=value configs; hex/URL/HTML decode hints. |
+| **WiFi companion app** | `wifi-probe` scans, captures, recovers and tests WiFi networks and reuses the config-disclosure check; passive by default. |
+| **Self-checks & tests** | `--self-test` runs internal checks; `make test` runs the full unit suite for both commands. |
 | **Zero dependencies** | Standard library only — easy to audit, easy to run anywhere. |
 
 ## New in 2.2 - credentials, Wi-Fi audit, verification
@@ -195,6 +202,57 @@ Read-only discovery can tell you a password was *disclosed*; `--verify-login` te
 
 `--save-raw ./evidence` stores each successful response as `<host>__<path>` next to a `.sha256` sidecar, and lists them in the JSON report under `raw_artifacts`. Raw bytes are removed from the serialized reports first, so JSON/HTML/Markdown stay clean while the on-disk artifact preserves exactly what the device returned.
 
+## Multi-vendor config support (v2.3)
+
+The parser now auto-detects the config dialect and runs three passes: the original vendor-specific extraction, a schema-aware pass, and a schema-tolerant key/value pass. The detected profiles are printed as `schema: ...` and stored in the JSON report at `results[].paths[].analysis.schema_profiles`.
+
+| Detected profile | Typical input | What is recovered |
+|---|---|---|
+| `tr069_dslcpe` | SCTY/TG2212-class CPE, `DslCpeConfig` XML | Admin, user, service, Wi-Fi, TR-069, WAN/PPPoE, LAN |
+| `openwrt_uci` | OpenWrt `/etc/config/*` dumps | `config wifi-iface` SSID, `option key`/`wpapsk`, encryption |
+| `huawei` | Huawei/HG-style XML (`X_HW_*`, `AuthInfo`) | Admin and `X_HW_WlKey` Wi-Fi credentials |
+| `json_config` | JSON config/backup exports | Nested admin, Wi-Fi and WAN credentials by key name |
+| `ini_config` | INI/section-style configs | `[SYSTEM]` admin and `[WIFI]` PSK pairs |
+| `generic_xml_wlan` / `generic_kv` | Other XML or `key=value` dumps | Any SSID/password/username-like fields with decode hints |
+
+Secrets are recognized across tag names, UCI `option` lines, JSON keys and `key=value` lines. Additional decoders were added for **hex**, **URL-encoded** and **HTML-entity** values alongside the existing base64/XOR hints. WLAN records from all passes are merged by SSID so a vendor-prefixed key (e.g. `X_HW_WlKey`) is not dropped in favour of an SSID-only match.
+
+If a format is not recognized, `--all-paths` still probes common backup/export endpoints and the generic credential sweep reports anything password/PSK-like it can find. Detection is best-effort — absence of findings is not proof a device is safe.
+
+## WiFi testing app (`wifi-probe`)
+
+A second command is installed from the same package. It is for **authorized** WiFi testing: passive survey, handshake/PMKID capture, offline recovery, WPS checks, and the same router config disclosure test through `router_config_xray`.
+
+```bash
+# List WiFi interfaces and monitor-mode capability
+wifi-probe --interfaces
+
+# Passively enumerate networks (BSSID, SSID, channel, security, signal)
+wifi-probe --scan wlan0
+
+# Capture a WPA/WPA2 handshake or PMKID (passive by default)
+wifi-probe --capture --interface wlan0 --bssid AA:BB:CC:DD:EE:FF --channel 6 --output ./cap
+
+# Offline password recovery from a capture
+wifi-probe --crack --capture ./cap/handshake.cap --wordlist /usr/share/wordlists/rockyou.txt
+
+# WPS status / PIN check (opt-in)
+wifi-probe --wps --interface wlan0 --bssid AA:BB:CC:DD:EE:FF
+
+# Gateway config disclosure + admin/WiFi credentials, optionally verify admin login
+wifi-probe --admin-check --target 192.168.1.1 --verify-login
+
+# Fully offline proof with fictional data (no WiFi hardware or tools required)
+wifi-probe --demo --no-color
+wifi-probe --self-test
+```
+
+> **Passive by default.** `--capture` never deauthenticates clients unless you explicitly pass `--active`. `--crack` only reads a capture file you already have. WPA3-SAE networks are reported as not offline-crackable with this method — the app does not claim a crack it cannot perform.
+
+The app uses the native tools already on the machine (`iw`, `airodump-ng`, `airmon-ng`, `aircrack-ng`, `hcxpcapngtool`, `hashcat`, `wash`, `reaver`, `nmcli`) and degrades gracefully when any are missing. It is standard-library only and never starts a daemon or writes outside the output directory you specify.
+
+**ATT&CK/detection pairing:** WiFi credential access (T1557.004 / T1110) ↔ detect deauthentication frames from an unexpected MAC, unusual 4-way handshake volume, and WPS PIN attempts in wireless IDS/AP logs.
+
 ## What it extracts (when present)
 
 | Area | Examples |
@@ -238,9 +296,11 @@ Read-only discovery can tell you a password was *disclosed*; `--verify-login` te
 
 ```text
 .
-├── router_config_xray.py      # self-contained scanner (presentation -> extraction -> reporting -> CLI)
+├── router_config_xray.py      # config exposure scanner (presentation -> extraction -> reporting -> CLI)
+├── wifi_probe.py              # WiFi survey / capture / recovery / WPS / admin-check app
 ├── tests/
-│   └── test_router_config_xray.py   # 32 standard-library unit tests
+│   ├── test_router_config_xray.py   # config scanner unit tests
+│   └── test_wifi_probe.py           # WiFi app unit tests
 ├── samples/
 │   └── decoy_config.xml       # fictional sample config (safe demo)
 ├── examples/

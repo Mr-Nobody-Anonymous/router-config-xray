@@ -45,7 +45,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 TOOL_NAME = "router-config-xray"
 
 # ---------------------------------------------------------------------------
@@ -276,6 +276,25 @@ def represent_secret(raw: Any) -> Dict[str, Any]:
     if not is_mostly_printable(text) or any(ord(ch) < 32 and ch not in "\r\n\t" for ch in text):
         out["hex"] = to_hex(data)
         out["printable_view"] = "".join(ch if 32 <= ord(ch) < 127 else "." for ch in text)
+    # URL / HTML-entity / hex variants seen in vendor backup formats.
+    try:
+        import urllib.parse as _up
+        url_decoded = _up.unquote(text)
+        if url_decoded != text and url_decoded and is_mostly_printable(url_decoded):
+            out["decoded_url"] = url_decoded
+    except Exception:
+        pass
+    html_decoded = html.unescape(text)
+    if html_decoded != text and html_decoded and is_mostly_printable(html_decoded):
+        out["decoded_html"] = html_decoded
+    if re.fullmatch(r"(?:[0-9a-fA-F]{2}){4,128}", text):
+        try:
+            raw = bytes.fromhex(text)
+            as_text = raw.decode("utf-8", errors="replace")
+            if as_text and is_mostly_printable(as_text):
+                out["decoded_hex"] = as_text
+        except Exception:
+            pass
     decoded = try_b64_decode(text)
     if decoded is not None and 0 < len(decoded) <= 256:
         stripped = decoded.rstrip(b"\x00")
@@ -297,6 +316,12 @@ def represent_secret(raw: Any) -> Dict[str, Any]:
         recovered = out["decoded_base64_xor80"]
     elif "decoded_base64" in out:
         recovered = out["decoded_base64"]
+    elif "decoded_hex" in out:
+        recovered = out["decoded_hex"]
+    elif "decoded_html" in out:
+        recovered = out["decoded_html"]
+    elif "decoded_url" in out:
+        recovered = out["decoded_url"]
     elif not is_mostly_printable(text) and "xor80_of_raw" in out:
         recovered = out["xor80_of_raw"]
     out["recovered"] = recovered
@@ -479,18 +504,185 @@ def regex_extract(text: str) -> Dict[str, Any]:
     return out
 
 
+def detect_schema(text: str, headers: Optional[Dict[str, str]] = None) -> List[str]:
+    """Identify the config dialect so parsing can work beyond one vendor."""
+    profiles: List[str] = []
+    low = text[:20000].lower()
+    if "<dslcpeconfig" in low or ("internetgatewaydevice" in low and "managementserver" in low):
+        profiles.append("tr069_dslcpe")
+    if re.search(r"(?im)^\s*config\s+(wifi-iface|interface|device|radio|system)\b", text):
+        profiles.append("openwrt_uci")
+    if "x_hw_" in low or "<authinfo" in low or "huawei" in low:
+        profiles.append("huawei")
+    if "<wlanconfiguration" in low or "<ssid>" in low and "<" in low:
+        profiles.append("generic_xml_wlan")
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        try:
+            json.loads(text)
+            profiles.append("json_config")
+        except Exception:
+            pass
+    if re.search(r"(?im)^\s*\[[^\]]+\]", text) and re.search(r"(?m)^\s*[\w.\-]+\s*=", text):
+        profiles.append("ini_config")
+    if re.search(r"(?i)(?:password|passwd|psk|presharedkey|wpa|wep|secret)\s*=", text):
+        profiles.append("generic_kv")
+    if not profiles:
+        profiles.append("unknown")
+    return list(dict.fromkeys(profiles))
+
+
+SSID_KEYS = ("ssid", "essid", "networkname", "wifiname", "wirelessname")
+PASSWORD_KEYS = ("password", "passwd", "pwd", "psk", "presharedkey", "wpapsk", "key", "secret", "wpa", "wep")
+USER_KEYS = ("username", "user", "adminuser", "admin", "login", "accountname")
+
+
+def _key_kind(name: str) -> Optional[str]:
+    low = (name or "").lower().replace("-", "_")
+    if any(token in low for token in SSID_KEYS):
+        return "ssid"
+    if any(token in low for token in PASSWORD_KEYS):
+        return "password"
+    if any(token in low for token in USER_KEYS):
+        return "user"
+    return None
+
+
+def _kv_pairs(text: str) -> List[Tuple[str, str, int]]:
+    """Collect key/value pairs from XML tags, UCI options, JSON and INI/k=v."""
+    pairs: List[Tuple[str, str, int]] = []
+    # Leaf elements only (avoid the backreference swallowing nested tags).
+    for match in re.finditer(r"<([\w:.\-]+)>([^<>]*)</[\w:.\-]+>", text, re.I):
+        value = match.group(2).strip()
+        if value:
+            pairs.append((match.group(1), value, match.start()))
+    for match in re.finditer(r"(?im)^\s*option\s+([\w.\-]+)\s+['\"]?([^'\"\n\r]+?)['\"]?\s*$", text):
+        pairs.append((match.group(1), match.group(2).strip(), match.start()))
+    for match in re.finditer(r"\"([\w.\-]+)\"\s*:\s*\"([^\"]*)\"", text):
+        pairs.append((match.group(1), match.group(2), match.start()))
+    for match in re.finditer(r"(?im)^\s*([\w.\-]+)\s*[=:]\s*['\"]?([^'\"\n\r,;]+?)['\"]?\s*(?:;|,)?\s*$", text):
+        pairs.append((match.group(1), match.group(2).strip(), match.start()))
+    return pairs
+
+
+def generic_extract(text: str) -> Dict[str, Any]:
+    """
+    Schema-tolerant second pass for non-DslCpeConfig devices.
+
+    Handles OpenWrt UCI, plain JSON/INI/key=value configs, Huawei-style XML
+    and any other dump where credentials appear as recognizable key/value
+    pairs. Existing vendor-specific extraction always takes priority.
+    """
+    out: Dict[str, Any] = {"schema_profiles": detect_schema(text)}
+    pairs = [(key, value, pos, _key_kind(key)) for key, value, pos in _kv_pairs(text)]
+    pairs = [(key, value, pos, kind) for key, value, pos, kind in pairs if kind]
+    if not pairs:
+        return out
+
+    generic_fields = [{"key": key, "kind": kind, "value": represent_secret(value)}
+                      for key, value, _pos, kind in pairs[:150]]
+    out["generic_fields"] = generic_fields
+
+    # Admin / web account: a user and a password in the same logical block.
+    password_pairs = [(k, v, p) for k, v, p, kind in pairs if kind == "password"]
+    user_pairs = [(k, v, p) for k, v, p, kind in pairs if kind == "user"]
+    for pkey, pvalue, ppos in password_pairs:
+        near = [uv for uk, uv, upos in user_pairs if abs(upos - ppos) <= 4000]
+        username = near[0] if near else "admin"
+        out["admin_web_account"] = {
+            "username": username,
+            "password": represent_secret(pvalue),
+            "source_key": pkey,
+        }
+        break
+
+    # WiFi: prefer OpenWrt-style blocks, then fall back to SSID/key proximity.
+    wifi: List[Dict[str, Any]] = []
+    for block in re.split(r"(?im)^\s*config\s+wifi-iface\b[^\n]*", text)[1:]:
+        block_pairs = [(k.lower(), v) for k, v, _p in _kv_pairs(block)]
+        b = dict(block_pairs)
+        ssid = b.get("ssid")
+        key = b.get("key") or b.get("wpapsk") or b.get("password")
+        if not (ssid or key):
+            continue
+        record: Dict[str, Any] = {"SSID": ssid, "Enable": "TRUE"}
+        if key:
+            record["WlKey"] = represent_secret(key)
+        enc = b.get("encryption") or b.get("auth") or ""
+        if enc:
+            record["BeaconType"] = enc
+        wifi.append(record)
+    if not wifi:
+        ssids = [(v, p) for k, v, p, kind in pairs if kind == "ssid"]
+        for ssid, spos in ssids[:8]:
+            candidates = [(k, v, abs(p - spos)) for k, v, p, kind in pairs
+                          if kind == "password" and abs(p - spos) <= 1500]
+            if not candidates:
+                continue
+            # Prefer a wireless-specific field name over a generic admin password.
+            wifi_hints = ("psk", "wpapsk", "wpa", "wep", "wlkey", "key", "secret")
+            preferred = [item for item in candidates
+                         if any(h in item[0].lower() for h in wifi_hints)]
+            key_name, key_value, _distance = min(preferred or candidates, key=lambda item: item[2])
+            record: Dict[str, Any] = {"SSID": ssid}
+            record["WlKey"] = represent_secret(key_value)
+            record["source_key"] = key_name
+            wifi.append(record)
+    if wifi:
+        out["wifi"] = wifi
+
+    # TR-069 / generic service URL + credentials.
+    urls = [v for k, v, _p, _kind in pairs if k.lower() in ("url", "acsurl", "serverurl")]
+    if urls:
+        acs: Dict[str, Any] = {"URL": urls[0]}
+        for key, value, _p, kind in pairs:
+            if key.lower() in ("username", "connectionrequestusername", "password", "connectionrequestpassword"):
+                acs[key] = represent_secret(value) if "password" in key.lower() else value
+        out["tr069_acs"] = acs
+    return out
+
+
+def merge_wifi_lists(primary: List[Dict[str, Any]], fallback: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Combine two WLAN lists by SSID (or position), filling missing fields."""
+    merged = [dict(record) for record in primary]
+    for index, other in enumerate(fallback):
+        target = next((record for record in merged
+                       if other.get("SSID") and record.get("SSID") == other.get("SSID")), None)
+        if target is None and index < len(merged):
+            target = merged[index]
+        if target is None:
+            merged.append(dict(other))
+            continue
+        for key, value in other.items():
+            if not target.get(key):
+                target[key] = value
+    return merged
+
+
 def extract_structured(body: bytes) -> Dict[str, Any]:
-    """Parse XML when possible, always fall back to tolerant regex extraction."""
+    """Parse XML when possible, then merge schema-tolerant and generic passes."""
     raw_text = decode_bytes(body.replace(b"\x00", b""))
     text = decode_bytes(sanitize_xml_bytes(body))
-    fallback = merge_extracted(regex_extract(raw_text), regex_extract(text))
+    generic = generic_extract(text)
+    raw_specific = regex_extract(raw_text)
+    fallback = merge_extracted(raw_specific, generic)
+    specific = regex_extract(text)
+    merged = merge_extracted(specific, fallback)
+    # WLAN records come from several passes; keep the richest and fill gaps
+    # from the others so a vendor-prefixed key is not lost by an SSID-only hit.
+    wifi_lists = [wifi for wifi in (generic.get("wifi"), raw_specific.get("wifi"),
+                                    specific.get("wifi"), merged.get("wifi")) if wifi]
+    if wifi_lists:
+        wifi_merged = [dict(record) for record in
+                       max(wifi_lists, key=lambda items: sum(len(item) for item in items))]
+        for wifi in wifi_lists:
+            wifi_merged = merge_wifi_lists(wifi_merged, wifi)
+        merged["wifi"] = wifi_merged
     try:
         ET.fromstring(text)
     except Exception as exc:
-        notes = dict(fallback)
-        notes["parse_note"] = f"XML parse fallback used ({exc})"
-        return notes
-    return merge_extracted(regex_extract(raw_text), fallback)
+        merged["parse_note"] = f"XML parse fallback used ({exc})"
+    return merged
 
 
 def fingerprint_hints(headers: Dict[str, str], body: bytes, extracted: Dict[str, Any]) -> List[str]:
@@ -535,7 +727,13 @@ def analyze_body(body: bytes, headers: Optional[Dict[str, str]] = None) -> Dict[
     text = decode_bytes(sanitize_xml_bytes(body))
     markers = sum(1 for marker in CONFIG_MARKERS if marker.lower() in text.lower())
     extracted: Dict[str, Any] = {}
-    if "<" in text and (markers >= 2 or "xml" in text[:200].lower()):
+    profiles = detect_schema(text, headers)
+    looks_like_config = (
+        markers >= 2
+        or any(p != "unknown" for p in profiles)
+        or ("<" in text and ">" in text and markers >= 1)
+    )
+    if looks_like_config and text.strip():
         extracted = extract_structured(body)
     hits = 0
     for key in SENSITIVE_KEYS:
@@ -545,6 +743,7 @@ def analyze_body(body: bytes, headers: Optional[Dict[str, str]] = None) -> Dict[
     return {
         "bytes": len(body),
         "config_markers": markers,
+        "schema_profiles": profiles,
         "sensitive_hits": hits,
         "fingerprint_hints": fingerprint_hints(headers, body, extracted) if body else [],
         "extracted": extracted,
@@ -556,7 +755,9 @@ def analyze_body(body: bytes, headers: Optional[Dict[str, str]] = None) -> Dict[
 
 def verdict_for(status: Optional[int], body: bytes, analysis: Dict[str, Any]) -> str:
     if status == 200 and body:
-        if analysis.get("config_markers", 0) >= 2 and analysis.get("sensitive_hits", 0) >= 1:
+        profiles = [p for p in analysis.get("schema_profiles", []) if p != "unknown"]
+        strong_schema = analysis.get("config_markers", 0) >= 2 or bool(profiles)
+        if strong_schema and analysis.get("sensitive_hits", 0) >= 1:
             return "LIKELY_EXPOSED_UNAUTH_CONFIG"
         if analysis.get("sensitive_hits", 0) >= 1:
             return "POSSIBLE_SENSITIVE_DISCLOSURE"
@@ -645,7 +846,8 @@ def recovered_value(value: Any) -> Optional[str]:
     if value is None:
         return None
     if isinstance(value, dict):
-        for key in ("recovered", "decoded_base64", "decoded_base64_xor80", "xor80_of_raw", "raw"):
+        for key in ("recovered", "decoded_base64", "decoded_base64_xor80", "decoded_hex",
+                    "decoded_html", "decoded_url", "xor80_of_raw", "raw"):
             candidate = value.get(key)
             if candidate is not None and str(candidate).strip():
                 return str(candidate)
@@ -929,6 +1131,7 @@ def verify_login(base: str, admin: Dict[str, Any], timeout: float, user_agent: s
 SECRET_KEYS = {"password", "passwd", "psk", "key", "keypassphrase", "presharedkey",
                "wlkey", "secret", "passphrase"}
 REDACTED_FIELDS = ("raw", "recovered", "decoded_base64", "decoded_base64_xor80",
+                   "decoded_hex", "decoded_html", "decoded_url",
                    "xor80_of_raw", "printable_view", "hex")
 
 
@@ -1007,7 +1210,9 @@ def fmt_secret(value: Any) -> str:
             return text
         extras: List[str] = []
         for key, label in (("decoded_base64", "b64"), ("hex", "hex"),
-                           ("printable_view", "printable"), ("decoded_base64_xor80", "b64-xor80")):
+                           ("decoded_hex", "hex-decoded"), ("decoded_url", "url"),
+                           ("decoded_html", "html"), ("printable_view", "printable"),
+                           ("decoded_base64_xor80", "b64-xor80")):
             if value.get(key) and str(value.get(key)) != text:
                 extras.append(f"{label}={value.get(key)}")
         return text + ("  [" + "; ".join(extras) + "]" if extras else "")
@@ -1071,6 +1276,9 @@ def pretty_print(report: Dict[str, Any], color: bool = True, quiet: bool = False
                 print(f"      {c('signals', 'cyan', color)} : bytes={analysis.get('bytes')}  "
                       f"markers={analysis.get('config_markers')}  "
                       f"sensitive_hits={c(str(hits), 'bright_red' if hits else 'green', color, bold=True)}")
+                profiles = analysis.get("schema_profiles") or []
+                if profiles:
+                    print(f"      {c('schema', 'cyan', color)} : {', '.join(profiles)}")
                 for hint in (analysis.get("fingerprint_hints") or [])[:8]:
                     print(f"      {c('|', 'dim', color)}   - {hint}")
 

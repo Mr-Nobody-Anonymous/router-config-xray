@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [2.3.0] - 2026-12-17
+
+### Added
+- **Multi-vendor config parsing:** `detect_schema()` identifies TR-069/DslCpeConfig, OpenWrt UCI, Huawei, JSON, INI, generic XML and generic key=value dialects; detected profiles appear in terminal output and JSON (`schema_profiles`).
+- `generic_extract()` handles UCI `option` blocks, JSON keys, INI sections and arbitrary `key=value` exports, pairing SSIDs with the most wireless-specific key available. `merge_wifi_lists()` preserves vendor-prefixed keys such as `X_HW_WlKey`.
+- New decode hints: hex, URL-encoded and HTML-entity values, in addition to base64/XOR.
+- **Packaging:** `pyproject.toml` now installs two console commands, `router-config-xray` and `wifi-probe`; both modules ship in the wheel.
+
+### Notes
+- Best-effort by design: detection is dialect-aware but not exhaustive; absence of findings is not proof of safety.
+- Compatibility tests added for OpenWrt UCI, JSON, INI and Huawei-style configs without changing SCTY/TG2212 behaviour.
+
 ## [2.2.0] - 2026-12-17
 
 ### Added

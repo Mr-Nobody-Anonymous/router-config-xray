@@ -141,6 +141,85 @@ class AnalysisTest(unittest.TestCase):
         self.assertNotIn("_raw_body", report["results"][0]["paths"][0]["analysis"])
 
 
+OPENWRT_CONFIG = b"""package network
+config interface 'lan'
+    option proto 'static'
+    option ipaddr '192.168.1.1'
+
+config wifi-iface 'default_radio0'
+    option device 'radio0'
+    option mode 'ap'
+    option ssid 'OpenWrt-Net'
+    option encryption 'psk2'
+    option key 'MyWifiPassword123'
+"""
+
+JSON_CONFIG = b"""{
+  "admin": {"username": "root", "password": "JsonAdminSecret"},
+  "wifi": [{"ssid": "JsonNet", "psk": "JsonWifiSecret"}],
+  "wan": {"username": "user123", "password": "JsonPppoe"}
+}
+"""
+
+INI_CONFIG = b"""[SYSTEM]
+AdminUser=admin
+AdminPassword=IniAdminSecret
+
+[WIFI]
+SSID=IniNet
+WPAPSK=IniWifiSecret
+"""
+
+HUAWEI_CONFIG = b"""<DslCpeConfig>
+  <X_HW_DeviceInfo><ModelName>HG8145V5</ModelName></X_HW_DeviceInfo>
+  <AuthInfo><Username>admin</Username><Password>HuaweiAdminSecret</Password></AuthInfo>
+  <WLANConfiguration><SSID>HuaweiNet</SSID><X_HW_WlKey>HuaweiWifiKey</X_HW_WlKey></WLANConfiguration>
+</DslCpeConfig>
+"""
+
+
+class MultiVendorTest(unittest.TestCase):
+    def test_detect_schema_openwrt(self):
+        profiles = xray.detect_schema(OPENWRT_CONFIG.decode())
+        self.assertIn("openwrt_uci", profiles)
+
+    def test_detect_schema_json_ini(self):
+        self.assertIn("json_config", xray.detect_schema(JSON_CONFIG.decode()))
+        self.assertIn("ini_config", xray.detect_schema(INI_CONFIG.decode()))
+
+    def test_openw_credentials(self):
+        analysis = xray.analyze_body(OPENWRT_CONFIG)
+        wifi = analysis["extracted"]["wifi"][0]
+        self.assertEqual(wifi["SSID"], "OpenWrt-Net")
+        self.assertEqual(wifi["WlKey"]["recovered"], "MyWifiPassword123")
+        self.assertEqual(wifi["BeaconType"], "psk2")
+        self.assertIn("openwrt_uci", analysis["schema_profiles"])
+
+    def test_json_credentials(self):
+        creds = xray.collect_credentials(xray.analyze_body(JSON_CONFIG)["extracted"])
+        self.assertEqual(creds["admin_password"], "JsonAdminSecret")
+        self.assertEqual(creds["wifi_password"], "JsonWifiSecret")
+
+    def test_ini_credentials(self):
+        creds = xray.collect_credentials(xray.analyze_body(INI_CONFIG)["extracted"])
+        self.assertEqual(creds["admin_password"], "IniAdminSecret")
+        self.assertEqual(creds["wifi_password"], "IniWifiSecret")
+
+    def test_huawei_credentials(self):
+        creds = xray.collect_credentials(xray.analyze_body(HUAWEI_CONFIG)["extracted"])
+        self.assertEqual(creds["admin_password"], "HuaweiAdminSecret")
+        self.assertEqual(creds["wifi_password"], "HuaweiWifiKey")
+
+    def test_verdict_without_xml_markers(self):
+        analysis = xray.analyze_body(JSON_CONFIG)
+        self.assertEqual(xray.verdict_for(200, JSON_CONFIG, analysis),
+                         "LIKELY_EXPOSED_UNAUTH_CONFIG")
+
+    def test_decoded_hex_and_url(self):
+        self.assertEqual(xray.represent_secret("5465737450617373")["decoded_hex"], "TestPass")
+        self.assertEqual(xray.represent_secret("p%40ss%3Aword")["decoded_url"], "p@ss:word")
+
+
 class VerdictTest(unittest.TestCase):
     def test_exposed(self):
         analysis = xray.analyze_body(SAMPLE_CONFIG)

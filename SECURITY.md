@@ -16,6 +16,8 @@
 
 **Optional active check:** the `--verify-login` flag opts in to a **single** authentication POST using the one credential already recovered from the exposed config, solely to confirm whether that credential is currently valid. It is never enabled implicitly, uses no wordlist, and performs no password guessing or spraying. `--save-raw` writes the exact bytes returned by the device to disk — protect those files like the secrets they contain.
 
+**WiFi companion (`wifi-probe`):** passive survey is the default. Frame injection/deauthentication happens only with an explicit `--active` flag, and offline recovery only reads a capture file you already possess. WPA3-SAE is reported, not cracked. Test only your own networks or networks covered by explicit written permission; monitor mode and transmit actions must stay within that authorization.
+
 ## Handling findings responsibly
 
 Reports may contain **highly sensitive material** (credentials, Wi-Fi keys, remote-management details, identifiers). If you discover exposure:
